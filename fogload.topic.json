@@ -1,0 +1,13 @@
+{
+  "nn": "03",
+  "stem": "03-split-fifo-or-lenfirst",
+  "arms": [
+    "split_fifo_order",
+    "split_len_first"
+  ],
+  "labels": {
+    "split_fifo_order": "完成入序",
+    "split_len_first": "段长优先"
+  },
+  "fixture": "splitord"
+}
