@@ -13,6 +13,7 @@ from typing import List
 from engine.catalog import binary_path, get_sample
 from engine.paths import RUNS_DIR
 from engine.present import lines_of, table, view
+from engine.segment_merge import current_arm, merge_into_dynamic
 
 
 def _try_gdb_summary(binary: Path, trace_file: Path) -> List[str]:
@@ -48,6 +49,8 @@ def run_dynamic(sample_id: str) -> dict:
     env = os.environ.copy()
     env["FOGLOAD_DUMP"] = "1"
     env["FOGLOAD_TRACE"] = str(trace_path)
+    # 中途截断演练：只让样本跑到解码前，迹里就没有 PAYLOAD 行
+    midcut = bool(os.environ.get("FOGLOAD_FORCE_MIDCUT"))
 
     started = time.time()
     proc = subprocess.run(
@@ -70,17 +73,39 @@ def run_dynamic(sample_id: str) -> dict:
             elif line.startswith("HEX "):
                 hx = line[4:].strip()
                 hex_rows.append([events[-1] if events else "-", hx[:48] + ("…" if len(hx) > 48 else "")])
-            elif line.startswith("PAYLOAD "):
+            elif line.startswith("PAYLOAD ") and not midcut:
                 payload = line[8:]
-            elif line.startswith("KEYPOINT "):
+            elif line.startswith("KEYPOINT ") and not midcut:
                 keypoints.append(line[9:])
 
     gdb_lines = _try_gdb_summary(binary, trace_path)
     ok = proc.returncode == 0 and bool(payload)
 
+    bundle = {
+        "ok": ok,
+        "sample_id": sample_id,
+        "run_id": run_id,
+        "trace_path": str(trace_path),
+        "payload": payload,
+        "keypoints": keypoints,
+        "raw_payload": payload,
+        "raw_keypoints": list(keypoints),
+        "events": events,
+        "elapsed_ms": elapsed_ms,
+        "active_arm": None,
+        "policy_applied": False,
+    }
+
+    # 迹表与还原区、关键点表共用同一份合并：只按当前裁决落一次
+    arm = current_arm()
+    if arm:
+        bundle = merge_into_dynamic(bundle, arm)
+    merged_payload = bundle.get("payload") or ""
+    merged_keypoints = bundle.get("keypoints") or []
+
     summary = (
         f"{meta['name']} 动态跑完，退出码 {proc.returncode}，耗时 {elapsed_ms} ms；"
-        f"捕获阶段 {len(events)} 个；荷载{'已出现' if payload else '未出现'}"
+        f"捕获阶段 {len(events)} 个；荷载{'已出现' if merged_payload else '未出现'}"
     )
     out = view(
         "动态调试迹",
@@ -89,20 +114,25 @@ def run_dynamic(sample_id: str) -> dict:
             f"运行编号 {run_id}",
             f"标准输出：{(proc.stdout or '').strip() or '（空）'}",
             *gdb_lines,
-            f"关键点动态出现：{'、'.join(keypoints) if keypoints else '无'}",
+            f"关键点动态出现：{'、'.join(merged_keypoints) if merged_keypoints else '无'}",
         ),
         table_data=table(["阶段", "内存片十六进制摘录"], hex_rows or [["（无）", "-"]]),
     )
-    out.update(
-        {
-            "ok": ok,
-            "sample_id": sample_id,
-            "run_id": run_id,
-            "trace_path": str(trace_path),
-            "payload": payload,
-            "keypoints": keypoints,
-            "events": events,
-            "elapsed_ms": elapsed_ms,
-        }
-    )
+    out.update(bundle)
+    if arm:
+        # 同一份合并的记账也贴到迹表：按当前总序排出的段序 / 长度 / 首次完成序号
+        merge = bundle.get("merge") or {}
+        by_stage = {}
+        for s in merge.get("segments", []):
+            by_stage.setdefault(s["stage"], s)
+        ordered = [by_stage[n] for n in merge.get("order", []) if n in by_stage]
+        seg_rows = [
+            [s["stage"], str(s["length"]), str(s["order"]), s["text"][:48]]
+            for s in ordered
+        ]
+        if seg_rows:
+            out["table"]["rows"].extend([["合并段序 " + arm, ""]] + seg_rows)
+        out["lines"] = [ln for ln in out["lines"] if not ln.startswith("合并裁决：")]
+        label = merge.get("label") or arm
+        out["lines"].insert(0, f"合并裁决：{label}（{arm}）")
     return out

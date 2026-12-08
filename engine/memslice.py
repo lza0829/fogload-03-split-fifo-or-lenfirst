@@ -7,11 +7,15 @@ from pathlib import Path
 from engine.catalog import get_sample
 from engine.dynamic_trace import run_dynamic
 from engine.present import lines_of, table, view
+from engine.segment_merge import current_arm, merge_into_dynamic
 
 
 def slices_for(sample_id: str, dynamic: dict | None = None) -> dict:
     meta = get_sample(sample_id)
     dyn = dynamic if dynamic is not None else run_dynamic(sample_id)
+    arm = current_arm()
+    if arm:
+        dyn = merge_into_dynamic(dyn, arm)
     trace_path = dyn.get("trace_path")
     rows = []
     if trace_path and Path(trace_path).is_file():
@@ -30,16 +34,20 @@ def slices_for(sample_id: str, dynamic: dict | None = None) -> dict:
                     preview += " …"
                 rows.append([stage, str(len(hx) // 2), preview])
 
+    merge = dyn.get("merge") if isinstance(dyn.get("merge"), dict) else None
+    label = (merge or {}).get("label") or ("已选定裁决" if arm else "未选定裁决")
     summary = f"{meta['name']} 共整理 {len(rows)} 片内存摘录"
     out = view(
         "内存切片",
         summary,
         lines=lines_of(
-            "切片来自动态转储，按阶段顺序排列。",
+            "切片来自动态转储，按阶段物理顺序排列。",
             f"运行编号 {dyn.get('run_id') or '-'}",
+            f"合并总序：{label}（{arm}）" if arm else "合并总序：未选定（原样）",
         ),
         table_data=table(["阶段", "字节数", "十六进制摘录"], rows or [["（无）", "0", "-"]]),
     )
     out["sample_id"] = sample_id
     out["slice_count"] = len(rows)
+    out["active_arm"] = arm
     return out

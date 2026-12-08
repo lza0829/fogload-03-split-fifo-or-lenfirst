@@ -46,7 +46,7 @@ def ui_only(payload: dict) -> dict:
     if payload.get("report"):
         out["report"] = payload["report"]
     # 仅放行少量布尔供角标，不放嵌套对象
-    for k in ("ok", "static_failed"):
+    for k in ("ok", "static_failed", "singleton"):
         if k in payload:
             out[k] = bool(payload[k])
     return out
